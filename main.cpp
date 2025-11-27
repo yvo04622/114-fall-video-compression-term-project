@@ -12,8 +12,9 @@ int main() {
     if (decoder.load(filename)) {
         decoder.decode();
     } else {
-        cout << "請準備一張名為 test.jpg 的圖片進行測試。" << std::endl;
+        cout << "請準備一張名為 test.jpg 的圖片進行測試。\n";
     }
+    decoder.savePPM("output.ppm");
 
     return 0;
 }

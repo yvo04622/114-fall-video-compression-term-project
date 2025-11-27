@@ -1,8 +1,12 @@
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
+
+using namespace std;
 
 // 用來讀取 Bit 的輔助類別 (Inline 實作方便參考)
 class BitReader {
@@ -49,6 +53,18 @@ class BitReader {
     }
 };
 
+struct HuffmanTable {
+    uint8_t counts[16];            // 紀錄每個位元長度 (1~16) 有幾個 Code
+    std::vector<uint8_t> symbols;  // 依序存放對應的數值 (Symbol)
+
+    // 新增：查找表 (Lookup Table)
+    // Key: pair<int, int> -> {長度 (length), 編碼數值 (code)}
+    // Value: uint8_t -> 對應的符號 (symbol)
+    map<pair<int, int>, uint8_t> codeMap;
+
+    bool set = false;  // 標記是否已讀取
+};
+
 class JpegDecoder {
    private:
     std::vector<uint8_t> m_data;  // 儲存整個檔案內容
@@ -64,6 +80,35 @@ class JpegDecoder {
         return val;
     }
 
+    struct Component {
+        int id;            // 1=Y, 2=Cb, 3=Cr
+        int hSampling;     // 水平採樣因子 (Horizontal Sampling Factor)
+        int vSampling;     // 垂直採樣因子 (Vertical Sampling Factor)
+        int quantTableID;  // 對應哪張量化表 (0~3)
+
+        int dcTableID;  // DC 表 ID (通常 Y=0, CbCr=1)
+        int acTableID;  // AC 表 ID (通常 Y=0, CbCr=1)
+
+        int prevDC = 0;
+    };
+
+    std::vector<Component> m_components;
+    HuffmanTable m_huffmanTables[2][2];
+    void buildHuffmanCodes(HuffmanTable& table);
+    uint8_t decodeHuffman(HuffmanTable& table, BitReader& br);
+    int extend(int val, int category);
+    void processBlock(Component& comp, BitReader& br, int* block);
+    void processScan(BitReader& br);
+    vector<uint8_t> m_rgbBuffer;
+    uint8_t clamp(int val) {
+        if (val < 0)
+            return 0;
+        if (val > 255)
+            return 255;
+        return (uint8_t)val;
+    }
+    void performIDCT(int* inputCoeffs, float* outputBlock);
+
    public:
     JpegDecoder();
     bool load(const std::string& filename);
@@ -74,4 +119,5 @@ class JpegDecoder {
     void parseSOF0(size_t& offset, uint16_t length);
     void parseDHT(size_t& offset, uint16_t length);
     void parseSOS(size_t& offset, uint16_t length);
+    void savePPM(const std::string& filename);
 };
