@@ -16,8 +16,10 @@ class BitReader {
     size_t pos;
     uint32_t buffer;
     int bits_count;
+    bool marker_seen;
 
-    BitReader(const std::vector<uint8_t>& raw_data) : data(raw_data.data()), size(raw_data.size()), pos(0), buffer(0), bits_count(0) {}
+    BitReader(const std::vector<uint8_t>& raw_data)
+        : data(raw_data.data()), size(raw_data.size()), pos(0), buffer(0), bits_count(0), marker_seen(false) {}
 
     // 讀取下一個 byte (自動處理 0xFF00 stuffing)
     void fillBuffer() {
@@ -28,8 +30,20 @@ class BitReader {
         }
         uint8_t b = data[pos++];
         if (b == 0xFF) {
-            if (pos < size && data[pos] == 0x00) {
-                pos++;  // 跳過 stuffing byte
+            if (pos < size) {
+                if (data[pos] == 0x00) {
+                    // Stuffing byte: consume it and include 0xFF in stream
+                    pos++;
+                } else {
+                    // Found a marker (0xFF followed by non-0x00). Step back so caller
+                    // can see the marker and mark that we encountered it. Do not include
+                    // the marker byte in the entropy stream.
+                    pos--;  // point back to 0xFF
+                    marker_seen = true;
+                    return;
+                }
+            } else {
+                // b==0xFF and pos==size (end of buffer), include it
             }
         }
         buffer = (buffer << 8) | b;
@@ -51,6 +65,14 @@ class BitReader {
         }
         return res;
     }
+
+    // Non-destructive peek: read next n bits without advancing state
+    uint32_t peekBits(int n) {
+        BitReader copy = *this;
+        return copy.getBits(n);
+    }
+
+    bool markerFound() const { return marker_seen; }
 };
 
 struct HuffmanTable {

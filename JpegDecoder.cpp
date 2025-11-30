@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <iomanip>  // 用於 hex 輸出
+#include <sstream>
 const int ZIGZAG[64] = {0,  1,  5,  6,  14, 15, 27, 28, 2,  4,  7,  13, 16, 26, 29, 42, 3,  8,  12, 17, 25, 30,
                         41, 43, 9,  11, 18, 24, 31, 40, 44, 53, 10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38,
                         46, 51, 55, 60, 21, 34, 37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63};
@@ -11,6 +12,12 @@ const int ZIGZAG[64] = {0,  1,  5,  6,  14, 15, 27, 28, 2,  4,  7,  13, 16, 26, 
 #endif
 
 JpegDecoder::JpegDecoder() : m_width(0), m_height(0) {}
+
+static std::string bitsToString(int code, int len) {
+    std::string s;
+    for (int b = len - 1; b >= 0; --b) s.push_back(((code >> b) & 1) ? '1' : '0');
+    return s;
+}
 
 bool JpegDecoder::load(const std::string& filename) {
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
@@ -283,10 +290,32 @@ void JpegDecoder::parseSOS(size_t& offset, uint16_t length) {
     size_t startOffset = offset;
     std::cout << "    -> 壓縮數據流開始於 Offset: " << startOffset << std::endl;
 
-    // 4. 準備 BitReader
-    // 建立一個從 startOffset 開始到檔案結尾的 vector
-    // (效能優化提示：這裡用 vector copy 會慢，未來可用指標優化，但專題先求有)
-    std::vector<uint8_t> compressedData(m_data.begin() + startOffset, m_data.end());
+    // 4. 找到壓縮資料的結尾（遇到下一個 marker: 0xFF followed by non-0x00）
+    size_t scanEnd = startOffset;
+    while (scanEnd + 1 < m_data.size()) {
+        if (m_data[scanEnd] == 0xFF) {
+            if (m_data[scanEnd + 1] != 0x00) {
+                // 下一個 marker 出現，stop before this 0xFF
+                break;
+            } else {
+                // stuffing, skip both
+                scanEnd += 2;
+                continue;
+            }
+        }
+        scanEnd++;
+    }
+
+    std::cout << "    -> 壓縮數據流結束於 Offset: " << scanEnd << std::endl;
+
+    // 4. 準備 BitReader (只包含 entropy-coded 範圍)
+    std::vector<uint8_t> compressedData(m_data.begin() + startOffset, m_data.begin() + scanEnd);
+    // Debug: dump first bytes of compressedData
+    std::cerr << "    -> compressedData size=" << compressedData.size() << " bytes. Start bytes: ";
+    for (size_t i = 0; i < compressedData.size() && i < 32; ++i) {
+        std::cerr << std::hex << std::setw(2) << std::setfill('0') << (int)compressedData[i] << " ";
+    }
+    std::cerr << std::dec << "\n";
     BitReader bitReader(compressedData);
     processScan(bitReader);
 
@@ -349,7 +378,40 @@ uint8_t JpegDecoder::decodeHuffman(HuffmanTable& table, BitReader& br) {
         }
     }
 
-    std::cerr << "錯誤: Huffman 解碼失敗 (找不到對應符號)!" << std::endl;
+    // Detailed diagnostics when decoding fails
+    std::cerr << "錯誤: Huffman 解碼失敗 (找不到對應符號)!\n";
+    std::cerr << "  -> last read length=" << length << " code=0x" << std::hex << code << std::dec << " (bits=" << bitsToString(code, length) << ")\n";
+
+    // Print a small sample of the Huffman table (first 20 entries)
+    std::cerr << "  -> Huffman table sample (len,code)->sym:\n";
+    int cnt = 0;
+    for (auto& it : table.codeMap) {
+        if (cnt++ >= 20)
+            break;
+        int tlen = it.first.first;
+        int tcode = it.first.second;
+        int tsym = it.second;
+        std::cerr << "       (" << tlen << ",0x" << std::hex << tcode << std::dec << ") -> 0x" << std::hex << tsym << std::dec << "\n";
+    }
+
+    // Peek next bits from stream for context
+    uint32_t next32 = br.peekBits(32);
+    std::cerr << "  -> Next 32 bits (peek): 0x" << std::hex << next32 << std::dec << " (bin: " << bitsToString(next32, 32) << ")\n";
+
+    // Also show the exact sequence of bits that were read (non-destructively)
+    BitReader tmp = br;
+    std::string seq;
+    for (int i = 0; i < 32; ++i) {
+        if (tmp.bits_count == 0)
+            tmp.fillBuffer();
+        // if marker encountered while peeking, stop
+        if (tmp.markerFound())
+            break;
+        int b = tmp.getBits(1);
+        seq.push_back(b ? '1' : '0');
+    }
+    std::cerr << "  -> Next bits (first up to 32 read non-destructively): " << seq << "\n";
+
     return 0;
 }
 
@@ -438,68 +500,83 @@ void JpegDecoder::processScan(BitReader& br) {
     // 初始化 RGB Buffer (大小: 寬 * 高 * 3 byte)
     m_rgbBuffer.resize(m_width * m_height * 3);
 
-    int mcuWidth = 8;
-    int mcuHeight = 8;
+    // Determine maximum sampling factors (to compute MCU size)
+    int maxHS = 1, maxVS = 1;
+    for (auto &c : m_components) {
+        if (c.hSampling > maxHS) maxHS = c.hSampling;
+        if (c.vSampling > maxVS) maxVS = c.vSampling;
+    }
+
+    int mcuWidth = 8 * maxHS;
+    int mcuHeight = 8 * maxVS;
     int mcuCols = (m_width + mcuWidth - 1) / mcuWidth;
     int mcuRows = (m_height + mcuHeight - 1) / mcuHeight;
 
-    // 暫存每個 MCU 的 Y, Cb, Cr 數據 (8x8 float block)
-    // 假設 4:4:4，每個 component 只有一個 block
-    int coeffs[64];     // 存放解碼出的係數 (ZigZag order)
-    float yBlock[64];   // 存放 IDCT 後的 Y
-    float cbBlock[64];  // 存放 IDCT 後的 Cb
-    float crBlock[64];  // 存放 IDCT 後的 Cr
+    std::cout << "  [開始解碼與轉換...] MCU size=" << mcuWidth << "x" << mcuHeight << std::endl;
 
-    std::cout << "  [開始解碼與轉換...]" << std::endl;
-
+    // Storage for blocks per component per MCU
+    // compBlocks[compIndex][blockIndex][64]
     for (int mcuY = 0; mcuY < mcuRows; ++mcuY) {
         for (int mcuX = 0; mcuX < mcuCols; ++mcuX) {
-            // --- 1. 依序解碼 Y, Cb, Cr Block ---
-            // 注意：這裡假設順序固定是 Y -> Cb -> Cr (標準 JPEG)
-            // 且假設 4:4:4 (每個通道各 1 個 block)
+            // decode blocks for each component according to sampling
+            std::vector<std::vector<float>> compBlocks[m_components.size()];
 
-            // 處理 Y
-            processBlock(m_components[0], br, coeffs);
-            // 反量化
-            for (int k = 0; k < 64; k++) coeffs[k] *= m_QTables[m_components[0].quantTableID][k];
-            // IDCT
-            performIDCT(coeffs, yBlock);
+            for (size_t ci = 0; ci < m_components.size(); ++ci) {
+                Component &comp = m_components[ci];
+                int nBlocks = comp.hSampling * comp.vSampling;
+                compBlocks[ci].resize(nBlocks);
 
-            // 處理 Cb
-            processBlock(m_components[1], br, coeffs);
-            for (int k = 0; k < 64; k++) coeffs[k] *= m_QTables[m_components[1].quantTableID][k];
-            performIDCT(coeffs, cbBlock);
+                for (int b = 0; b < nBlocks; ++b) {
+                    int coeffs[64];
+                    std::fill(coeffs, coeffs + 64, 0);
+                    processBlock(comp, br, coeffs);
+                    // dequantize
+                    for (int k = 0; k < 64; ++k) coeffs[k] *= m_QTables[comp.quantTableID][k];
+                    // idct
+                    compBlocks[ci][b].resize(64);
+                    performIDCT(coeffs, compBlocks[ci][b].data());
+                }
+            }
 
-            // 處理 Cr
-            processBlock(m_components[2], br, coeffs);
-            for (int k = 0; k < 64; k++) coeffs[k] *= m_QTables[m_components[2].quantTableID][k];
-            performIDCT(coeffs, crBlock);
+            // Now fill pixels for this MCU
+            for (int by = 0; by < mcuHeight; ++by) {
+                for (int bx = 0; bx < mcuWidth; ++bx) {
+                    int pixelX = mcuX * mcuWidth + bx;
+                    int pixelY = mcuY * mcuHeight + by;
+                    if (pixelX >= m_width || pixelY >= m_height) continue;
 
-            // --- 2. 色彩空間轉換 (YCbCr -> RGB) 並填入 Buffer ---
-            // 遍歷這個 8x8 Block 的每一個像素
-            for (int y = 0; y < 8; ++y) {
-                for (int x = 0; x < 8; ++x) {
-                    // 計算在整張圖的絕對座標
-                    int pixelX = mcuX * 8 + x;
-                    int pixelY = mcuY * 8 + y;
+                    // For each component, find the block and sample within block
+                    float compY = 0, compCb = 0, compCr = 0;
 
-                    // 邊界檢查 (如果是邊緣的 MCU，可能會超出圖片實際大小)
-                    if (pixelX >= m_width || pixelY >= m_height)
-                        continue;
+                    for (size_t ci = 0; ci < m_components.size(); ++ci) {
+                        Component &comp = m_components[ci];
+                        int hS = comp.hSampling;
+                        int vS = comp.vSampling;
+                        int blocksPerRow = hS;
 
-                    // Y 需要 +128 嗎？JPEG spec 說 IDCT 輸出要 +128 回復到 0-255
-                    // Cb, Cr 也是。
+                        int scaleX = maxHS / hS;
+                        int scaleY = maxVS / vS;
 
-                    float Y = yBlock[y * 8 + x] + 128.0f;
-                    float Cb = cbBlock[y * 8 + x];  // Cb, Cr 是色差，不需要+128，因為公式裡會處理
-                    float Cr = crBlock[y * 8 + x];
+                        int blockCol = (bx / 8) / scaleX;
+                        int blockRow = (by / 8) / scaleY;
+                        if (blockCol >= hS) blockCol = hS - 1;
+                        if (blockRow >= vS) blockRow = vS - 1;
+                        int blockIndex = blockRow * blocksPerRow + blockCol;
 
-                    // 這裡採用最通用的 JPEG 轉換公式：
-                    int R = (int)(Y + 1.402f * Cr);
-                    int G = (int)(Y - 0.344136f * Cb - 0.714136f * Cr);
-                    int B = (int)(Y + 1.772f * Cb);
+                        int inX = bx % 8;
+                        int inY = by % 8;
+                        float val = compBlocks[ci][blockIndex][inY * 8 + inX];
 
-                    // 填入 Buffer
+                        // assign to Y/Cb/Cr according to component id
+                        if (comp.id == 1) compY = val + 128.0f;
+                        else if (comp.id == 2) compCb = val;
+                        else if (comp.id == 3) compCr = val;
+                    }
+
+                    int R = (int)(compY + 1.402f * compCr);
+                    int G = (int)(compY - 0.344136f * compCb - 0.714136f * compCr);
+                    int B = (int)(compY + 1.772f * compCb);
+
                     int bufferIdx = (pixelY * m_width + pixelX) * 3;
                     m_rgbBuffer[bufferIdx] = clamp(R);
                     m_rgbBuffer[bufferIdx + 1] = clamp(G);
