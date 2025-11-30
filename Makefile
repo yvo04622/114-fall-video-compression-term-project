@@ -46,4 +46,4 @@ clean:
 
 # 執行
 run: all
-	./$(TARGET)
+	./$(TARGET) $(ARGS)

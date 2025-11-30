@@ -1,12 +1,15 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <string>
 #include <vector>
 
 using namespace std;
+
+extern std::ofstream logfile;
 
 // 用來讀取 Bit 的輔助類別 (Inline 實作方便參考)
 class BitReader {

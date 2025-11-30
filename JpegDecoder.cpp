@@ -3,6 +3,8 @@
 #include <fstream>
 #include <iomanip>  // 用於 hex 輸出
 #include <sstream>
+
+std::ofstream logfile("output.log");
 const int ZIGZAG[64] = {0,  1,  5,  6,  14, 15, 27, 28, 2,  4,  7,  13, 16, 26, 29, 42, 3,  8,  12, 17, 25, 30,
                         41, 43, 9,  11, 18, 24, 31, 40, 44, 53, 10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38,
                         46, 51, 55, 60, 21, 34, 37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63};
@@ -22,7 +24,7 @@ static std::string bitsToString(int code, int len) {
 bool JpegDecoder::load(const std::string& filename) {
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
-        std::cerr << "無法開啟檔案: " << filename << "\n";
+        logfile << "無法開啟檔案: " << filename << "\n";
         return false;
     }
 
@@ -34,7 +36,7 @@ bool JpegDecoder::load(const std::string& filename) {
         return false;
     }
 
-    cout << "已載入 JPEG 檔案，大小: " << size << " bytes." << "\n";
+    logfile << "已載入 JPEG 檔案，大小: " << size << " bytes." << "\n";
     return true;
 }
 
@@ -50,21 +52,21 @@ void JpegDecoder::decode() {
         uint16_t marker_full = (0xFF << 8) | marker;
         i += 2;
 
-        cout << "[Marker] 0x" << std::hex << std::uppercase << marker_full << std::dec;
+        logfile << "[Marker] 0x" << std::hex << std::uppercase << marker_full << std::dec;
 
         // 無長度欄位的 Marker
         if (marker == 0xD8) {
-            cout << " (SOI)" << "\n";
+            logfile << " (SOI)" << "\n";
             continue;
         }
         if (marker == 0xD9) {
-            cout << " (EOI)" << "\n";
+            logfile << " (EOI)" << "\n";
             break;
         }
 
         // 有長度欄位的 Marker
         uint16_t length = readWord(i);
-        cout << " Length: " << length;
+        logfile << " Length: " << length;
 
         // 根據 Marker 呼叫對應處理函式
         // length 包含它自己的 2 bytes，所以實際數據長度是 length - 2
@@ -72,23 +74,23 @@ void JpegDecoder::decode() {
 
         switch (marker) {
             case 0xDB:
-                cout << " (DQT)" << "\n";
+                logfile << " (DQT)" << "\n";
                 parseDQT(i, length);
                 break;
             case 0xC0:
-                cout << " (SOF0)" << "\n";
+                logfile << " (SOF0)" << "\n";
                 parseSOF0(i, length);
                 break;
             case 0xC4:
-                cout << " (DHT)" << "\n";
+                logfile << " (DHT)" << "\n";
                 parseDHT(i, length);
                 break;
             case 0xDA:
-                cout << " (SOS)" << "\n";
+                logfile << " (SOS)" << "\n";
                 parseSOS(i, length);
                 return;  // SOS 後面是數據，解析完通常就進入解碼迴圈
             default:
-                cout << " (Skip)" << "\n";
+                logfile << " (Skip)" << "\n";
                 i += (length - 2);
                 break;
         }
@@ -98,10 +100,10 @@ void JpegDecoder::decode() {
 void JpegDecoder::parseDQT(size_t& offset, uint16_t length) {
     // 讀取量化表 (64 bytes each) — 不要在一開始就修改 offset
     size_t end_offset = offset + (length - 2);
-    cout << "  [DQT 解析開始] 預計讀取到 offset: " << end_offset << "\n";
+    logfile << "  [DQT 解析開始] 預計讀取到 offset: " << end_offset << "\n";
     while (offset < end_offset) {
         if (offset >= m_data.size()) {
-            cerr << "錯誤：檔案過早結束，無法讀取量化表 header!\n";
+            logfile << "錯誤：檔案過早結束，無法讀取量化表 header!\n";
             return;
         }
 
@@ -113,12 +115,12 @@ void JpegDecoder::parseDQT(size_t& offset, uint16_t length) {
         int precision = (info >> 4);
         int table_id = (info & 0x0F);
 
-        cout << "    -> 發現量化表 ID: " << table_id << " (精度: " << (precision == 0 ? "8-bit" : "16-bit") << ")\n";
+        logfile << "    -> 發現量化表 ID: " << table_id << " (精度: " << (precision == 0 ? "8-bit" : "16-bit") << ")\n";
 
         // 逐項讀取 64 個值；如果 table_id 超出範圍，仍需消耗資料但不要寫入陣列
         for (int i = 0; i < 64; ++i) {
             if (offset >= m_data.size()) {
-                cerr << "錯誤：檔案過早結束，無法讀取量化表資料！\n";
+                logfile << "錯誤：檔案過早結束，無法讀取量化表資料！\n";
                 return;
             }
 
@@ -130,7 +132,7 @@ void JpegDecoder::parseDQT(size_t& offset, uint16_t length) {
             } else {
                 // 16-bit: 讀兩個 bytes（簡單處理：取高/低其中一個作示範）
                 if (offset + 1 >= m_data.size()) {
-                    cerr << "錯誤：檔案過早結束，無法讀取 16-bit 量化表資料！\n";
+                    logfile << "錯誤：檔案過早結束，無法讀取 16-bit 量化表資料！\n";
                     return;
                 }
                 uint8_t high = m_data[offset++];
@@ -147,13 +149,13 @@ void JpegDecoder::parseDQT(size_t& offset, uint16_t length) {
             m_QTableSet[table_id] = true;
 
             // 印出來檢查 (只印前 8 個數字)
-            cout << "       前8個數值: ";
+            logfile << "       前8個數值: ";
             for (int k = 0; k < 8; k++) {
-                cout << (int)m_QTables[table_id][k] << " ";
+                logfile << (int)m_QTables[table_id][k] << " ";
             }
-            cout << "...\n";
+            logfile << "...\n";
         } else {
-            cout << "       (已略過不合法的 table_id 資料)\n";
+            logfile << "       (已略過不合法的 table_id 資料)\n";
         }
     }
 
@@ -172,13 +174,13 @@ void JpegDecoder::parseSOF0(size_t& offset, uint16_t length) {
     m_height = height;
     m_width = width;
 
-    cout << "  [SOF0 解析]\n";
-    cout << "    -> 尺寸: " << width << " x " << height << "\n";
-    cout << "    -> 精度: " << (int)precision << " bits\n";
-    cout << "    -> 通道數: " << (int)numComponents << "\n";
+    logfile << "  [SOF0 解析]\n";
+    logfile << "    -> 尺寸: " << width << " x " << height << "\n";
+    logfile << "    -> 精度: " << (int)precision << " bits\n";
+    logfile << "    -> 通道數: " << (int)numComponents << "\n";
 
     if (precision != 8) {
-        std::cerr << "錯誤: 只支援 8-bit 精度 JPEG!\n";
+        logfile << "錯誤: 只支援 8-bit 精度 JPEG!\n";
         return;
     }
 
@@ -202,16 +204,16 @@ void JpegDecoder::parseSOF0(size_t& offset, uint16_t length) {
 
         // 印出詳細資訊方便除錯
         string name = (id == 1) ? "Y (亮度)" : (id == 2 ? "Cb (藍色差)" : "Cr (紅色差)");
-        cout << "    -> Component " << (int)id << " [" << name << "]:\n";
-        cout << "       - Sampling: H=" << comp.hSampling << ", V=" << comp.vSampling << "\n";
-        cout << "       - Quant Table ID: " << (int)quantTableId << "\n";
+        logfile << "    -> Component " << (int)id << " [" << name << "]:\n";
+        logfile << "       - Sampling: H=" << comp.hSampling << ", V=" << comp.vSampling << "\n";
+        logfile << "       - Quant Table ID: " << (int)quantTableId << "\n";
     }
 }
 
 void JpegDecoder::parseDHT(size_t& offset, uint16_t length) {
     size_t end_offset = offset + (length - 2);
 
-    cout << "  [DHT 解析]\n";
+    logfile << "  [DHT 解析]\n";
 
     while (offset < end_offset) {
         // 1. 讀取 Table 資訊 (1 byte)
@@ -224,11 +226,11 @@ void JpegDecoder::parseDHT(size_t& offset, uint16_t length) {
 
         // 檢查一下範圍，避免陣列越界
         if (tableId > 1) {
-            std::cerr << "    警告: 發現 ID > 1 的 Huffman 表，暫不支援，跳過。\n";
+            logfile << "    警告: 發現 ID > 1 的 Huffman 表，暫不支援，跳過。\n";
             // 這裡其實應該要根據 counts 計算長度跳過，但為了簡化先只做警告
         }
 
-        cout << "    -> 發現表: " << (tableClass == 0 ? "DC" : "AC") << " (ID: " << tableId << ")\n";
+        logfile << "    -> 發現表: " << (tableClass == 0 ? "DC" : "AC") << " (ID: " << tableId << ")\n";
 
         // 取得對應的表結構參考
         HuffmanTable& huff = m_huffmanTables[tableClass][tableId];
@@ -243,12 +245,12 @@ void JpegDecoder::parseDHT(size_t& offset, uint16_t length) {
             totalSymbols += huff.counts[i];
         }
 
-        cout << "       包含符號總數: " << totalSymbols << "\n";
+        logfile << "       包含符號總數: " << totalSymbols << "\n";
 
         // 3. 讀取對應數量的符號 (Symbols)
         for (int i = 0; i < totalSymbols; ++i) {
             if (offset >= m_data.size()) {
-                std::cerr << "錯誤: DHT 讀取越界！\n";
+                logfile << "錯誤: DHT 讀取越界！\n";
                 return;
             }
             huff.symbols.push_back(m_data[offset++]);
@@ -258,11 +260,11 @@ void JpegDecoder::parseDHT(size_t& offset, uint16_t length) {
 }
 
 void JpegDecoder::parseSOS(size_t& offset, uint16_t length) {
-    std::cout << "  [SOS 解析]" << std::endl;
+    logfile << "  [SOS 解析]" << std::endl;
 
     // 1. 讀取 Scan 裡包含幾個 Component (通常是 3)
     uint8_t numComponents = m_data[offset++];
-    std::cout << "    -> 掃描通道數: " << (int)numComponents << std::endl;
+    logfile << "    -> 掃描通道數: " << (int)numComponents << std::endl;
 
     // 2. 迴圈讀取每個 Component 的 Huffman 表設定
     for (int i = 0; i < numComponents; ++i) {
@@ -278,7 +280,7 @@ void JpegDecoder::parseSOS(size_t& offset, uint16_t length) {
             if (comp.id == compID) {
                 comp.dcTableID = dcTableID;
                 comp.acTableID = acTableID;
-                std::cout << "    -> Component " << (int)compID << " 使用 DC表[" << dcTableID << "] AC表[" << acTableID << "]" << std::endl;
+                logfile << "    -> Component " << (int)compID << " 使用 DC表[" << dcTableID << "] AC表[" << acTableID << "]" << std::endl;
             }
         }
     }
@@ -288,7 +290,7 @@ void JpegDecoder::parseSOS(size_t& offset, uint16_t length) {
 
     // --- SOS Header 解析結束，後面就是壓縮數據流 ---
     size_t startOffset = offset;
-    std::cout << "    -> 壓縮數據流開始於 Offset: " << startOffset << std::endl;
+    logfile << "    -> 壓縮數據流開始於 Offset: " << startOffset << std::endl;
 
     // 4. 找到壓縮資料的結尾（遇到下一個 marker: 0xFF followed by non-0x00）
     size_t scanEnd = startOffset;
@@ -306,23 +308,21 @@ void JpegDecoder::parseSOS(size_t& offset, uint16_t length) {
         scanEnd++;
     }
 
-    std::cout << "    -> 壓縮數據流結束於 Offset: " << scanEnd << std::endl;
+    logfile << "    -> 壓縮數據流結束於 Offset: " << scanEnd << std::endl;
 
     // 4. 準備 BitReader (只包含 entropy-coded 範圍)
     std::vector<uint8_t> compressedData(m_data.begin() + startOffset, m_data.begin() + scanEnd);
     // Debug: dump first bytes of compressedData
-    std::cerr << "    -> compressedData size=" << compressedData.size() << " bytes. Start bytes: ";
+    logfile << "    -> compressedData size=" << compressedData.size() << " bytes. Start bytes: ";
     for (size_t i = 0; i < compressedData.size() && i < 32; ++i) {
-        std::cerr << std::hex << std::setw(2) << std::setfill('0') << (int)compressedData[i] << " ";
+        logfile << std::hex << std::setw(2) << std::setfill('0') << (int)compressedData[i] << " ";
     }
-    std::cerr << std::dec << "\n";
+    logfile << std::dec << "\n";
     BitReader bitReader(compressedData);
     processScan(bitReader);
 
     // 5. 開始解碼 MCU (這是下一階段的重點)
     // processMCUs(bitReader);
-
-    // 目前先暫停在這裡，讓你測試編譯與執行
 }
 
 void JpegDecoder::buildHuffmanCodes(HuffmanTable& table) {
@@ -331,7 +331,7 @@ void JpegDecoder::buildHuffmanCodes(HuffmanTable& table) {
 
     table.codeMap.clear();  // 清空舊資料
 
-    cout << "       [生成 Huffman Codes]\n";
+    logfile << "       [生成 Huffman Codes]\n";
 
     // 遍歷長度 1 ~ 16
     for (int len = 1; len <= 16; len++) {
@@ -347,10 +347,10 @@ void JpegDecoder::buildHuffmanCodes(HuffmanTable& table) {
 
             // 印出來除錯 (只印前幾個就好，不然太多)
             if (len <= 4 || (len == 16 && i < 2)) {
-                cout << "         長度=" << len << " Code=" << std::setw(4) << std::hex << code << std::dec << " (bin: ";
+                logfile << "         長度=" << len << " Code=" << std::setw(4) << std::hex << code << std::dec << " (bin: ";
                 // 簡單印出二進位樣子
-                for (int b = len - 1; b >= 0; b--) cout << ((code >> b) & 1);
-                cout << ") -> Symbol=0x" << std::hex << (int)symbol << std::dec << "\n";
+                for (int b = len - 1; b >= 0; b--) logfile << ((code >> b) & 1);
+                logfile << ") -> Symbol=0x" << std::hex << (int)symbol << std::dec << "\n";
             }
 
             // 同一長度，下一個 Code 加 1
@@ -379,11 +379,11 @@ uint8_t JpegDecoder::decodeHuffman(HuffmanTable& table, BitReader& br) {
     }
 
     // Detailed diagnostics when decoding fails
-    std::cerr << "錯誤: Huffman 解碼失敗 (找不到對應符號)!\n";
-    std::cerr << "  -> last read length=" << length << " code=0x" << std::hex << code << std::dec << " (bits=" << bitsToString(code, length) << ")\n";
+    logfile << "錯誤: Huffman 解碼失敗 (找不到對應符號)!\n";
+    logfile << "  -> last read length=" << length << " code=0x" << std::hex << code << std::dec << " (bits=" << bitsToString(code, length) << ")\n";
 
     // Print a small sample of the Huffman table (first 20 entries)
-    std::cerr << "  -> Huffman table sample (len,code)->sym:\n";
+    logfile << "  -> Huffman table sample (len,code)->sym:\n";
     int cnt = 0;
     for (auto& it : table.codeMap) {
         if (cnt++ >= 20)
@@ -391,12 +391,12 @@ uint8_t JpegDecoder::decodeHuffman(HuffmanTable& table, BitReader& br) {
         int tlen = it.first.first;
         int tcode = it.first.second;
         int tsym = it.second;
-        std::cerr << "       (" << tlen << ",0x" << std::hex << tcode << std::dec << ") -> 0x" << std::hex << tsym << std::dec << "\n";
+        logfile << "       (" << tlen << ",0x" << std::hex << tcode << std::dec << ") -> 0x" << std::hex << tsym << std::dec << "\n";
     }
 
     // Peek next bits from stream for context
     uint32_t next32 = br.peekBits(32);
-    std::cerr << "  -> Next 32 bits (peek): 0x" << std::hex << next32 << std::dec << " (bin: " << bitsToString(next32, 32) << ")\n";
+    logfile << "  -> Next 32 bits (peek): 0x" << std::hex << next32 << std::dec << " (bin: " << bitsToString(next32, 32) << ")\n";
 
     // Also show the exact sequence of bits that were read (non-destructively)
     BitReader tmp = br;
@@ -410,7 +410,7 @@ uint8_t JpegDecoder::decodeHuffman(HuffmanTable& table, BitReader& br) {
         int b = tmp.getBits(1);
         seq.push_back(b ? '1' : '0');
     }
-    std::cerr << "  -> Next bits (first up to 32 read non-destructively): " << seq << "\n";
+    logfile << "  -> Next bits (first up to 32 read non-destructively): " << seq << "\n";
 
     return 0;
 }
@@ -502,9 +502,11 @@ void JpegDecoder::processScan(BitReader& br) {
 
     // Determine maximum sampling factors (to compute MCU size)
     int maxHS = 1, maxVS = 1;
-    for (auto &c : m_components) {
-        if (c.hSampling > maxHS) maxHS = c.hSampling;
-        if (c.vSampling > maxVS) maxVS = c.vSampling;
+    for (auto& c : m_components) {
+        if (c.hSampling > maxHS)
+            maxHS = c.hSampling;
+        if (c.vSampling > maxVS)
+            maxVS = c.vSampling;
     }
 
     int mcuWidth = 8 * maxHS;
@@ -512,7 +514,7 @@ void JpegDecoder::processScan(BitReader& br) {
     int mcuCols = (m_width + mcuWidth - 1) / mcuWidth;
     int mcuRows = (m_height + mcuHeight - 1) / mcuHeight;
 
-    std::cout << "  [開始解碼與轉換...] MCU size=" << mcuWidth << "x" << mcuHeight << std::endl;
+    logfile << "  [開始解碼與轉換...] MCU size=" << mcuWidth << "x" << mcuHeight << std::endl;
 
     // Storage for blocks per component per MCU
     // compBlocks[compIndex][blockIndex][64]
@@ -522,7 +524,7 @@ void JpegDecoder::processScan(BitReader& br) {
             std::vector<std::vector<float>> compBlocks[m_components.size()];
 
             for (size_t ci = 0; ci < m_components.size(); ++ci) {
-                Component &comp = m_components[ci];
+                Component& comp = m_components[ci];
                 int nBlocks = comp.hSampling * comp.vSampling;
                 compBlocks[ci].resize(nBlocks);
 
@@ -543,13 +545,14 @@ void JpegDecoder::processScan(BitReader& br) {
                 for (int bx = 0; bx < mcuWidth; ++bx) {
                     int pixelX = mcuX * mcuWidth + bx;
                     int pixelY = mcuY * mcuHeight + by;
-                    if (pixelX >= m_width || pixelY >= m_height) continue;
+                    if (pixelX >= m_width || pixelY >= m_height)
+                        continue;
 
                     // For each component, find the block and sample within block
                     float compY = 0, compCb = 0, compCr = 0;
 
                     for (size_t ci = 0; ci < m_components.size(); ++ci) {
-                        Component &comp = m_components[ci];
+                        Component& comp = m_components[ci];
                         int hS = comp.hSampling;
                         int vS = comp.vSampling;
                         int blocksPerRow = hS;
@@ -559,8 +562,10 @@ void JpegDecoder::processScan(BitReader& br) {
 
                         int blockCol = (bx / 8) / scaleX;
                         int blockRow = (by / 8) / scaleY;
-                        if (blockCol >= hS) blockCol = hS - 1;
-                        if (blockRow >= vS) blockRow = vS - 1;
+                        if (blockCol >= hS)
+                            blockCol = hS - 1;
+                        if (blockRow >= vS)
+                            blockRow = vS - 1;
                         int blockIndex = blockRow * blocksPerRow + blockCol;
 
                         int inX = bx % 8;
@@ -568,9 +573,12 @@ void JpegDecoder::processScan(BitReader& br) {
                         float val = compBlocks[ci][blockIndex][inY * 8 + inX];
 
                         // assign to Y/Cb/Cr according to component id
-                        if (comp.id == 1) compY = val + 128.0f;
-                        else if (comp.id == 2) compCb = val;
-                        else if (comp.id == 3) compCr = val;
+                        if (comp.id == 1)
+                            compY = val + 128.0f;
+                        else if (comp.id == 2)
+                            compCb = val;
+                        else if (comp.id == 3)
+                            compCr = val;
                     }
 
                     int R = (int)(compY + 1.402f * compCr);
@@ -620,13 +628,13 @@ void JpegDecoder::performIDCT(int* inputCoeffs, float* outputBlock) {
 
 void JpegDecoder::savePPM(const std::string& filename) {
     if (m_rgbBuffer.empty()) {
-        std::cerr << "沒有影像數據可以儲存！" << std::endl;
+        logfile << "沒有影像數據可以儲存！" << std::endl;
         return;
     }
 
     std::ofstream outFile(filename, std::ios::binary);
     if (!outFile.is_open()) {
-        std::cerr << "無法開啟輸出檔案: " << filename << std::endl;
+        logfile << "無法開啟輸出檔案: " << filename << std::endl;
         return;
     }
 
@@ -640,5 +648,5 @@ void JpegDecoder::savePPM(const std::string& filename) {
     outFile.write(reinterpret_cast<const char*>(m_rgbBuffer.data()), m_rgbBuffer.size());
 
     outFile.close();
-    std::cout << "圖片已儲存至: " << filename << std::endl;
+    logfile << "圖片已儲存至: " << filename << std::endl;
 }

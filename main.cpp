@@ -4,9 +4,13 @@
 
 using namespace std;
 
-int main() {
+int main(int argc, char** argv) {
     // 請確保你有一個 test.jpg 在同目錄，或是提供絕對路徑
-    string filename = "test.jpg";
+    if (argc < 2) {
+        cout << "No arguments provided.\n";
+        return EXIT_FAILURE;
+    }
+    string filename = argv[1];
 
     JpegDecoder decoder;
     if (decoder.load(filename)) {
